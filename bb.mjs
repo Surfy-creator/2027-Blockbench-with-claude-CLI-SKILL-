@@ -60,12 +60,37 @@ function strip(schema) {
   return rest
 }
 
-function saveImage(tool, item, i) {
+const INLINE_LIMIT = 4000 // longer resource text goes to a file, not to the terminal
+
+const firstSentence = text => (text || '').split(/(?<=\.)\s/)[0]
+
+// Writes data under %TEMP%/bb-cli (or to `out`) and returns the path.
+function save(name, data, out) {
   mkdirSync(DIR, { recursive: true })
-  const ext = (item.mimeType || 'image/png').split('/')[1]
-  const file = join(DIR, `${tool}-${Date.now()}-${i}.${ext}`)
-  writeFileSync(file, Buffer.from(item.data, 'base64'))
+  const file = out || join(DIR, `${Date.now()}-${name.replace(/[^\w.-]+/g, '_').slice(-80)}`)
+  writeFileSync(file, data)
   return file
+}
+
+const extOf = mime => (mime || 'application/octet-stream').split('/')[1].split(/[+;]/)[0]
+
+// Prints one resource content (from resources/read or an embedded tool result).
+function printResource({ uri, mimeType, text, blob }, out) {
+  if (text !== undefined && !out && text.length <= INLINE_LIMIT) return console.log(text)
+  const name = uri.split(/[/:]/).filter(Boolean).pop() || 'resource'
+  const file = save(name.includes('.') ? name : `${name}.${extOf(mimeType)}`, text ?? Buffer.from(blob, 'base64'), out)
+  console.log(`[resource] ${uri} -> ${file}`)
+}
+
+function printContent(tool, items) {
+  items.forEach((item, i) => {
+    if (item.type === 'text') console.log(item.text)
+    else if (item.type === 'image' || item.type === 'audio')
+      console.log(`[${item.type}] ${save(`${tool}-${i}.${extOf(item.mimeType)}`, Buffer.from(item.data, 'base64'))}`)
+    else if (item.type === 'resource') printResource(item.resource)
+    else if (item.type === 'resource_link') console.log(`[link] ${item.uri} (${item.name || ''}) — bb read ${item.uri}`)
+    else console.log(JSON.stringify(item))
+  })
 }
 
 function parseArgs(raw) {
@@ -73,29 +98,57 @@ function parseArgs(raw) {
   return JSON.parse(raw.startsWith('@') ? readFileSync(raw.slice(1), 'utf8') : raw)
 }
 
-async function main([cmd, arg]) {
-  if (!cmd) throw new Error('usage: bb list [filter] | bb schema <tool> | bb <tool> [json|@file] | bb reset')
+const USAGE = `usage:
+  bb list [filter]            tools of the current Blockbench state
+  bb schema <tool>            parameters of one tool
+  bb <tool> [json|@file]      call a tool
+  bb resources [filter]       resources and URI templates (validator, live .bbmodel, nodes, textures...)
+  bb read <uri> [outfile]     read a resource (long or binary content is saved to a file)
+  bb prompts                  prompts offered by the plugin
+  bb prompt <name> [json]     get a prompt's text
+  bb reset                    forget the cached MCP session`
+
+const COMMANDS = {
+  async list(filter) {
+    for (const t of await tools()) if (!filter || t.name.includes(filter)) console.log(`${t.name} — ${firstSentence(t.description)}`)
+  },
+  async schema(name) {
+    const t = (await tools()).find(x => x.name === name)
+    if (!t) throw new Error(`unknown tool "${name}" in the current Blockbench state (see bb list)`)
+    console.log(t.description)
+    console.log(JSON.stringify(strip(t.inputSchema)))
+  },
+  async resources(filter) {
+    const keep = r => !filter || `${r.uri || r.uriTemplate} ${r.name}`.includes(filter)
+    for (const r of (await rpc('resources/list', {}, 4)).resources.filter(keep)) console.log(`${r.uri} — ${r.name}`)
+    console.log('templates:')
+    for (const t of (await rpc('resources/templates/list', {}, 5)).resourceTemplates.filter(keep))
+      console.log(`  ${t.uriTemplate} — ${firstSentence(t.description)}`)
+  },
+  async read(uri, out) {
+    if (!uri) throw new Error('usage: bb read <uri> [outfile]')
+    for (const c of (await rpc('resources/read', { uri }, 6)).contents) printResource(c, out)
+  },
+  async prompts() {
+    for (const p of (await rpc('prompts/list', {}, 7)).prompts) {
+      const args = (p.arguments || []).map(a => (a.required ? a.name : `${a.name}?`)).join(', ')
+      console.log(`${p.name}${args ? ` (${args})` : ''} — ${firstSentence(p.description)}`)
+    }
+  },
+  async prompt(name, raw) {
+    if (!name) throw new Error('usage: bb prompt <name> [json]')
+    for (const m of (await rpc('prompts/get', { name, arguments: parseArgs(raw) }, 8)).messages) printContent(name, [m.content])
+  },
+}
+
+async function main([cmd, ...args]) {
+  if (!cmd || cmd === 'help') return console.log(USAGE)
   if (cmd === 'reset') return rmSync(SESSION_FILE, { force: true })
   await withSession(async () => {
-    if (cmd === 'list') {
-      for (const t of await tools()) {
-        if (arg && !t.name.includes(arg)) continue
-        console.log(`${t.name} — ${(t.description || '').split(/(?<=\.)\s/)[0]}`)
-      }
-    } else if (cmd === 'schema') {
-      const t = (await tools()).find(x => x.name === arg)
-      if (!t) throw new Error(`unknown tool "${arg}" in the current Blockbench state (see bb list)`)
-      console.log(t.description)
-      console.log(JSON.stringify(strip(t.inputSchema)))
-    } else {
-      const result = await rpc('tools/call', { name: cmd, arguments: parseArgs(arg) }, 3)
-      result.content.forEach((item, i) => {
-        if (item.type === 'text') console.log(item.text)
-        else if (item.type === 'image') console.log(`[image] ${saveImage(cmd, item, i)}`)
-        else console.log(JSON.stringify(item))
-      })
-      if (result.isError) process.exitCode = 1
-    }
+    if (COMMANDS[cmd]) return COMMANDS[cmd](...args)
+    const result = await rpc('tools/call', { name: cmd, arguments: parseArgs(args[0]) }, 3)
+    printContent(cmd, result.content)
+    if (result.isError) process.exitCode = 1
   })
 }
 

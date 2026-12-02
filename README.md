@@ -29,6 +29,10 @@ schema), then the call. All features stay available.
 node ~/.local/bin/bb.mjs list [filter]          # tools available in the current Blockbench state
 node ~/.local/bin/bb.mjs schema <tool>          # parameters of one tool
 node ~/.local/bin/bb.mjs <tool> '<json>'        # call it (or @args.json)
+node ~/.local/bin/bb.mjs resources validator     # resources: validator, live .bbmodel, nodes, textures
+node ~/.local/bin/bb.mjs read validator://status  # read one (long/binary content saved to a file)
+node ~/.local/bin/bb.mjs prompts                  # the plugin's prompts; bb prompt <name> '<json>'
+node ~/.local/bin/bb.mjs reset                    # forget the cached MCP session
 node ~/.local/bin/bb.mjs capture_screenshot '{"max_size":768,"format":"jpeg"}'
 # -> [image] <temp>/bb-cli/capture_screenshot-....jpeg
 ```
