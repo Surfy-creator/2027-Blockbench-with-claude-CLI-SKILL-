@@ -4,18 +4,24 @@
 //   bb list [filter]          tool names + one-line summary (current Blockbench state)
 //   bb schema <tool>          parameters of one tool
 //   bb <tool> [json|@file]    call a tool; text is printed, images are saved and their path printed
+//   bb reset                  forget the cached MCP session (offscreen views etc. are dropped by the server later)
+// The MCP session is reused across calls (id cached in %TEMP%/bb-cli/session), so state such as
+// offscreen views survives between commands.
 // Env: BB_MCP_URL (default http://localhost:3000/bb-mcp)
-import { writeFileSync, readFileSync, mkdirSync } from 'node:fs'
+import { writeFileSync, readFileSync, mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 const URL_ = process.env.BB_MCP_URL || 'http://localhost:3000/bb-mcp'
 const HEADERS = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }
+const DIR = join(tmpdir(), 'bb-cli')
+const SESSION_FILE = join(DIR, 'session')
 let session
 
 async function rpc(method, params, id = 1) {
   const headers = session ? { ...HEADERS, 'mcp-session-id': session } : HEADERS
   const res = await fetch(URL_, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: id ?? undefined, method, params }) })
+  if (res.status === 404 || res.status === 400) throw Object.assign(new Error(`HTTP ${res.status}`), { stale: true })
   session ??= res.headers.get('mcp-session-id')
   if (id === null) return
   const text = await res.text()
@@ -26,13 +32,23 @@ async function rpc(method, params, id = 1) {
   return msg.result
 }
 
-async function open() {
+async function initialize() {
+  session = undefined
   await rpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'bb-cli', version: '1' } })
   await rpc('notifications/initialized', undefined, null)
+  mkdirSync(DIR, { recursive: true })
+  writeFileSync(SESSION_FILE, session)
 }
 
-async function close() {
-  if (session) await fetch(URL_, { method: 'DELETE', headers: { 'mcp-session-id': session } }).catch(() => {})
+// Runs fn with the cached session; re-initializes once if the server no longer knows it.
+async function withSession(fn) {
+  try { session = readFileSync(SESSION_FILE, 'utf8').trim() || undefined } catch {}
+  if (!session) await initialize()
+  try { return await fn() } catch (e) {
+    if (!e.stale) throw e
+    await initialize()
+    return fn()
+  }
 }
 
 async function tools() {
@@ -45,10 +61,9 @@ function strip(schema) {
 }
 
 function saveImage(tool, item, i) {
-  const dir = join(tmpdir(), 'bb-cli')
-  mkdirSync(dir, { recursive: true })
+  mkdirSync(DIR, { recursive: true })
   const ext = (item.mimeType || 'image/png').split('/')[1]
-  const file = join(dir, `${tool}-${Date.now()}-${i}.${ext}`)
+  const file = join(DIR, `${tool}-${Date.now()}-${i}.${ext}`)
   writeFileSync(file, Buffer.from(item.data, 'base64'))
   return file
 }
@@ -59,9 +74,9 @@ function parseArgs(raw) {
 }
 
 async function main([cmd, arg]) {
-  if (!cmd) throw new Error('usage: bb list [filter] | bb schema <tool> | bb <tool> [json|@file]')
-  await open()
-  try {
+  if (!cmd) throw new Error('usage: bb list [filter] | bb schema <tool> | bb <tool> [json|@file] | bb reset')
+  if (cmd === 'reset') return rmSync(SESSION_FILE, { force: true })
+  await withSession(async () => {
     if (cmd === 'list') {
       for (const t of await tools()) {
         if (arg && !t.name.includes(arg)) continue
@@ -81,9 +96,7 @@ async function main([cmd, arg]) {
       })
       if (result.isError) process.exitCode = 1
     }
-  } finally {
-    await close()
-  }
+  })
 }
 
 main(process.argv.slice(2)).catch(e => {

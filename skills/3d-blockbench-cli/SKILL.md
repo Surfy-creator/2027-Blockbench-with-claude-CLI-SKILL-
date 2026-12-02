@@ -16,7 +16,10 @@ Command (Bash): `node ~/.local/bin/bb.mjs <args>` — written `bb` below.
 | `bb schema <tool>` | full description and JSON parameters of one tool |
 | `bb <tool> '<json>'` | calls the tool; text result printed |
 | `bb <tool> @file.json` | same, arguments read from a file (long payloads, quoting issues) |
+| `bb reset` | forget the cached MCP session |
 
+The MCP session is reused across calls (id cached in `%TEMP%\bb-cli\session`, renewed
+automatically when stale), so offscreen views and other session state survive between commands.
 Images (screenshots) are saved under `%TEMP%\bb-cli\` and printed as `[image] <path>`: open them
 with the Read tool only when you need to look. Exit code 1 on a tool error or if Blockbench is
 not reachable.
@@ -29,7 +32,9 @@ not reachable.
    project, formats (GeckoLib present if listed). If it fails: ask the user to open Blockbench.
 3. **Screenshots small:** always pass `"max_size": 768` (or 512 for a quick check) and
    `"format": "jpeg"` unless transparency matters. Inspect through an offscreen view
-   (`create_offscreen_view`, `set_camera_angle`) so the user's viewport never moves.
+   (`create_offscreen_view`, then `set_camera_angle` with `view`, `projection`, `position`,
+   `target`, `max_size`, `format`: it returns the frame directly) so the user's viewport never
+   moves.
 4. **Read narrowly:** `find_elements_by_criteria` / `get_selection` rather than `list_outline`
    on large models.
 5. **Safety net:** `save_checkpoint` before each part; `undo` on a bad step.
@@ -37,6 +42,13 @@ not reachable.
    once at its gate.
 7. **Quoting:** in Bash use single quotes around JSON; for JSON containing single quotes or more
    than a few lines, write it to `.pipeline/scratch/` or `%TEMP%` and pass `@file`.
+8. **GeckoLib:** create the project with format `geckolib_model` (not `animated_entity_model`,
+   the legacy Animation Utils format): only then do `geckolib_validate_model`,
+   `geckolib_set_project_settings` and `geckolib_export_model` / `_animations` appear.
+9. **Export to files:** writing through a tool's `path` needs a Blockbench permission prompt.
+   Instead take the returned `content` (or the embedded resource of
+   `export_model` with `result_format: "embedded"`) and write the file yourself. Save the
+   `.bbmodel` source next to the exports (`export_model` codec `project`).
 
 ## Method
 
