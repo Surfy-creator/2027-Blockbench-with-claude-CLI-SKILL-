@@ -39,6 +39,12 @@ node ~/.local/bin/bb.mjs capture_screenshot '{"max_size":768,"format":"jpeg"}'
 
 Endpoint: `http://localhost:3000/bb-mcp`, override with `BB_MCP_URL`.
 
+## Example
+
+[`examples/claude-mob-forge-1.20.1`](examples/claude-mob-forge-1.20.1): a GeckoLib mob for Forge
+1.20.1 modelled entirely with `bb` (Blockbench source, exported geo/animation, Java code, and a
+ForgeGradle 7 fix for dependency mixins in dev runs).
+
 ## Security
 
 - The plugin's endpoint has no authentication and listens on loopback only; never expose it.
